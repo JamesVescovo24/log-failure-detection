@@ -2,7 +2,7 @@
 from contract import Task, Tool
 from . import rules
 
-TOOLS = {Tool.PIN: rules, Tool.READ: rules, Tool.SAVE: rules}
+TOOLS = {tool: rules for tool in Tool}
 TASKS = {Task.MAIN: rules.verify_task}
 
 def verify_input(tool, value):

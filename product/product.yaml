@@ -1,6 +1,6 @@
 _ > nanoagent.plugin.v0001.ProductConfig:
 tagline: "Find unresolved failures and unfinished jobs from event histories"
-summary: "Out-of-order event logs are verified by independently reconstructing each job state. All input data are built into the repository and no external services are called."
+summary: "Inspect a job's event history and test a SQL join on its latest timestamp. Python replay checks that each registered job has one final status and that the failed-job list is exact."
 highlights:
   - "Deterministic, documented fixtures and fixed outcome rules"
   - "Verifies an actual saved report, not a claimed answer"

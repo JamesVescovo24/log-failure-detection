@@ -1,4 +1,5 @@
 """Verifies outcome by reconstructing final job states from pinned event stream."""
+from dataclasses import asdict
 from contract import Tool
 from .checks import result, read_receipt
 BATCHES=('retries','edge','all-good')
@@ -30,10 +31,15 @@ def as_map(items):
     return out
 
 def verify_input(tool,value):
-    ok=value.batch in BATCHES
+    if value.batch not in BATCHES:
+        return result(False, "unknown job batch")
+    if tool == Tool.HISTORY:
+        return result(bool(value.job_id), "job ID checked")
+    if tool == Tool.QUERY:
+        return result(bool(value.sql.strip()) and len(value.sql) <= 8000, "query length checked")
     if tool == Tool.SAVE:
-        ok=ok and len(value.statuses) <= 500 and len(value.failed) <= 500
-    return result(ok,'input accepted' if ok else 'unknown batch or too many jobs')
+        return result(len(value.statuses) <= 500 and len(value.failed) <= 500, "report size checked")
+    return result(True, "known job batch")
 
 def verify_output(tool,input_value,output_value,workspace):
     if tool in (Tool.PIN,Tool.READ):
@@ -42,10 +48,29 @@ def verify_output(tool,input_value,output_value,workspace):
         if tool == Tool.PIN and ok:
             statuses=as_map([{'job_id':x.job_id,'status':x.status} for x in output_value.expected])
             ok=statuses==expected and set(output_value.failed)=={j for j,s in expected.items() if s in FAIL} and len(output_value.failed)==len(set(output_value.failed))
+        if tool == Tool.READ and ok:
+            ok = output_value.sample_job_id in expected and bool(output_value.proposed_sql)
         return result(ok,'pinned records valid' if ok else 'bad events or inconsistent reference')
-    saved,problem=read_receipt(workspace,output_value)
-    original={'batch':input_value.batch,'statuses':[{'job_id':x.job_id,'status':x.status} for x in input_value.statuses], 'failed':input_value.failed}
-    ok=not problem and saved==original and output_value.batch==input_value.batch and output_value.count==len(input_value.statuses)
+    if tool == Tool.HISTORY:
+        events = output_value.events
+        ok = (output_value.batch == input_value.batch and output_value.job_id == input_value.job_id
+              and replay([input_value.job_id], events) is not None
+              and events == sorted(events, key=lambda e: (e.timestamp, e.sequence)))
+        return result(ok, "job history checked")
+    if tool == Tool.QUERY:
+        receipt = output_value.receipt
+        statuses = output_value.statuses
+        failures = {row.job_id for row in statuses if row.status in FAIL}
+        if len(output_value.failed) != len(failures) or set(output_value.failed) != failures:
+            return result(False, "failed-job list disagrees with the query rows")
+        original = {"batch": input_value.batch, "sql": input_value.sql,
+                    "statuses": [asdict(row) for row in statuses], "failed": output_value.failed}
+    else:
+        receipt = output_value
+        statuses = input_value.statuses
+        original = asdict(input_value)
+    saved, problem = read_receipt(workspace, receipt)
+    ok = not problem and saved == original and receipt.batch == input_value.batch and receipt.count == len(statuses)
     return result(ok,'log report saved' if ok else problem or 'stored report differs from supplied candidate')
 
 def verify_task(arguments,output,reference,workspace):

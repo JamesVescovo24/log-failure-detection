@@ -12,13 +12,15 @@ from mcp.server.stdio import stdio_server
 from slimconfig import build_output, output_schema, plain_output
 
 from contract import TOOLS, Tool
-from plugin.logic import pin_reference, read_dataset, save_candidate
+from plugin.logic import inspect_history, pin_reference, read_dataset, run_query, save_candidate
 
 server = Server("log-failure-detection")
 WORKSPACE_ENV = "NANOAGENT_WORKSPACE"
 IMPLEMENTATIONS = {
     Tool.PIN: pin_reference,
     Tool.READ: read_dataset,
+    Tool.HISTORY: inspect_history,
+    Tool.QUERY: run_query,
     Tool.SAVE: save_candidate,
 }
 

@@ -2,19 +2,33 @@
 
 An original `nanoagent.plugin/v0001` task plugin for COMP 480/580, based on the supplied **NanoAgent production** plugin template and informed by the TA's **Weather Alert** plugin's pinned-reference + deterministic-verifier pattern. This is an independent repository: it does not import the other four tasks.
 
-**Purpose.** Determine job states and unresolved failures from shuffled, timestamped event logs with retries.
+Determine the final status of every registered job from shuffled event logs. Inspect a sampled job's complete history, execute a proposed SQL rewrite, and repair it if its rows disagree with event replay.
 
-**Supported task input:** `{"batch":"retries"}`. Supported datasets: `retries`, `edge`, `all-good`.
+The default example uses `{"batch":"edge"}`. The other supported batches are `retries` and `all-good`.
 
 ## Tools
 
 | Contract tool | What it does | Input/output |
 |---|---|---|
 | `pin_log_truth` | Replay the ordered event stream before the agent begins and pin final states. | `contract.py` typed input and reference output |
-| `read_job_logs` | Read the registered jobs, unordered QUEUED/START/ERROR/SUCCESS events and classification rules. | Typed task input and read output |
+| `read_job_logs` | Read registered jobs, unordered events, the sampled job ID, the classification rules and the proposed SQL. | Batch → records and query |
+| `inspect_job_history` | Return every event for one registered job in ascending timestamp and sequence order. A registered job without events has an empty history. | Batch and job ID → history |
+| `run_job_query` | Run a read-only SQLite query. Return every status row, the failed-job list derived from those rows and the saved report receipt. | Batch and SQL → statuses, failed IDs and receipt |
 | `save_job_statuses` | Save a status for every registered job and exactly the set of failed/unfinished/missing jobs. | Typed candidate input and save output |
 
-**Task:** `detect-failed-jobs` (`runner: agent`). NanoAgent invokes the reference tool *before* the agent starts and does not expose its result to the agent. The agent can call `read_job_logs` and `save_job_statuses` and must finish with `submit` using the save tool's returned object. It cannot use the reference tool. The `submit` tool is supplied by NanoAgent and must **not** appear in `contract.TOOLS`.
+For `detect-failed-jobs`, inspect the sampled history, then run the proposed SQL. Check the result against the entire batch. Submit the `receipt` from a correct query run. The existing `save_job_statuses` tool also accepts computed statuses and failed IDs and returns a submission receipt.
+
+## The latest-event query
+
+Read-only SQL runs on the in-memory tables `jobs(job_id)` and `events(job_id, timestamp, sequence, event)`. The proposal computes `MAX(timestamp)` for each job and joins back to every event at that timestamp. The registry drives the outer join so jobs with no events remain visible. Submitted SQL returns the columns `job_id` and `status`.
+
+| Batch | Sampled job | What the history shows |
+|---|---|---|
+| `edge` | `T` | At the final timestamp, sequence 7 is `ERROR` and sequence 8 is `SUCCESS`. The proposal returns both statuses. Replay yields one row, `succeeded`. Job `M` has no events and is `missing`. |
+| `all-good` | `Y` | Two earlier events tie. A later `SUCCESS` has a lower sequence than the earlier `ERROR` and wins on timestamp. The proposal returns the correct single row. |
+| `retries` | `A` | An error is followed by a restart and then success. The failed-job list excludes `A`. |
+
+The failed-job list contains exactly the IDs with final status `running`, `failed` or `missing`. The verifier independently replays the pinned events in `(timestamp, sequence)` order, requires exactly one status row per registered job, and checks the ID list for omissions, additions and duplicates.
 
 All tools use MCP over stdio and `NANOAGENT_WORKSPACE` supplied by NanoAgent. MCP tool schemas come from `slimconfig.output_schema()` of the classes in `contract.py`. Exceptions become tool errors, not successful results. The task has **no network access and requires no task-specific API key**.
 
@@ -44,7 +58,7 @@ All tools use MCP over stdio and `NANOAGENT_WORKSPACE` supplied by NanoAgent. MC
 └── ui/                     # default NanoAgent v0001 schema renderer
 ```
 
-**Immutable report artifacts.** Each call to a save tool creates `reports/result-<sha256>.json` based on the exact saved bytes. Distinct inputs never overwrite one another, even when multiple tasks run in the same workspace. A temporary file is atomically renamed before the tool returns the path and hash. Never edit a report after saving it. Use the latest save tool result unchanged when calling `submit`.
+**Immutable report artifacts.** Both submission paths save content-addressed reports under `reports/result-<sha256>.json`. SQL reports include the query, its actual status rows with duplicates preserved, and the derived failed-job list.
 
 **How verification works.** Independently replays the pinned events sorted by timestamp and sequence. Rejects missing/duplicated/unknown statuses and failed IDs, wrong retry classification, altered artifacts and mismatched reference data. The verifier imports only pure allowed Python modules, reads only the workspace report, never calls an LLM, and returns a `valid`, `score`, `message`, `details` verdict. The task score is 1.0 for a valid result, 0.0 otherwise.
 
@@ -107,10 +121,9 @@ The example config assumes the current working directory is this plugin folder. 
 ### Reproducibility and limitations
 
 - Task inputs are versioned JSON and all fixtures are code-defined and deterministic. No services or clock-dependent calls are required.
-- This is a deterministic finite-event state classifier, not a live log tailer. It assumes event timestamps and tie-breaking sequence numbers are valid UTC strings.
+- Fixtures use fixed-width UTC timestamps and integer sequence numbers. Timestamps sort chronologically as text.
 - Marketplace packaging checks alone do **not** prove verifier correctness. Use both the negative tests and actual hosted runs. Each RUSH run has its own workspace; a copied report from another workspace is not automatically trusted.
-- Because this package was built in an environment without network access to upstream Git/PyPI, the real dependency installation, NanoAgent `plugin inspect` and live RUSH/OpenRouter agent run **must be rerun on your machine**. The included lockfile is adapted from the supplied Weather Alert reference, with this plugin's project name.
 
 ### Verification of multiple batches in one RUSH Lab session
 
-You may test `retries`, `edge` and `all-good` separately; each now gets a content-addressed result path. Expected final failure counts: `retries` = 4 (`B`, `C`, `E`, `F`), `edge` = 2 (`S`, `M`) and `all-good` = 0. If a task still reports a digest mismatch, inspect `submit` against the **last** `save_job_statuses` output. They must contain the exact same `path` and `digest`. For report evidence, run each dataset in its own session and record the actual verifier verdict.
+Expected failed IDs are `B, C, E, F` in `retries`, `S, M` in `edge`, and an empty list in `all-good`. The submitted path and digest must match the receipt for the selected report.

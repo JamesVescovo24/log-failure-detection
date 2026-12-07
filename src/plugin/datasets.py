@@ -4,6 +4,7 @@ def e(job, stamp, seq, event):
 
 FIXTURES = {
     "retries": {
+        "sample_job_id": "A",
         "jobs": ["A", "B", "C", "D", "E", "F"],
         "events": [
             e('B','05:00',8,'ERROR'),e('A','01:00',2,'START'),e('E','10:00',15,'START'),
@@ -14,6 +15,7 @@ FIXTURES = {
         ],
     },
     "edge": {
+        "sample_job_id": "T",
         "jobs": ["Q", "T", "S", "M"],
         "events": [
             e('T','05:00',8,'SUCCESS'),e('S','07:00',10,'SUCCESS'),e('Q','02:00',3,'QUEUED'),
@@ -22,10 +24,28 @@ FIXTURES = {
         ],
     },
     "all-good": {
+        "sample_job_id": "Y",
         "jobs": ["Z", "Y"],
-        "events": [e('Y','03:00',4,'SUCCESS'),e('Z','01:00',2,'SUCCESS'),e('Y','02:00',3,'START'),e('Z','00:00',1,'START')],
+        "events": [
+            e('Y','03:00',4,'SUCCESS'), e('Z','01:00',2,'SUCCESS'), e('Y','02:00',5,'ERROR'),
+            e('Y','02:00',3,'START'), e('Z','00:00',1,'START'),
+        ],
     },
 }
+
+PROPOSED_SQL = """WITH latest AS (
+    SELECT job_id, MAX(timestamp) AS last_time FROM events GROUP BY job_id
+)
+SELECT j.job_id, CASE e.event
+    WHEN 'QUEUED' THEN 'queued'
+    WHEN 'START' THEN 'running'
+    WHEN 'ERROR' THEN 'failed'
+    WHEN 'SUCCESS' THEN 'succeeded'
+    ELSE 'missing' END AS status
+FROM jobs AS j
+LEFT JOIN latest AS l ON l.job_id = j.job_id
+LEFT JOIN events AS e ON e.job_id = j.job_id AND e.timestamp = l.last_time"""
+
 RULES = (
     'For each registered job, sort its events by (timestamp, sequence), not list order. The latest event '
     'determines status: QUEUED=queued, START=running, ERROR=failed, SUCCESS=succeeded. '
